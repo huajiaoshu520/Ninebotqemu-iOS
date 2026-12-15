@@ -1,0 +1,15 @@
+#pragma once
+#include "config-host.h"
+#undef HAVE_HOST_BLOCK_DEVICE
+#undef HAVE_SYS_DISK_H
+#undef HAVE_SYSTEM_FUNCTION
+#undef HAVE_OPENPTY
+#undef HAVE_UTMPX
+#undef CONFIG_PTHREAD_FCHDIR_NP
+#undef CONFIG_SENDFILE
+#undef CONFIG_GETLOADAVG
+#undef CONFIG_ASAN_IFACE_FIBER
+#undef CONFIG_DUP3
+#undef HAVE_MLOCKALL
+#define TFT_EMBEDDED 1
+#undef HAVE_STRCHRNUL

@@ -1,0 +1,90 @@
+name: TFTLab
+options:
+  deploymentTarget:
+    iOS: '17.0'
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_OPTIMIZATION_LEVEL: '-O'
+    SWIFT_COMPILATION_MODE: wholemodule
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: '1,2'
+    SUPPORTS_MACCATALYST: NO
+    Q_PLATFORM: dev
+    Q_PLATFORM[sdk=iphonesimulator*]: sim
+    ARCHS: arm64
+targets:
+  TFTLab:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Assets/Licenses.txt
+        buildPhase: resources
+      - path: Build/Font/Preview.ttf
+        buildPhase: resources
+      - path: Build/Font/Preview-OFL.txt
+        buildPhase: resources
+      - path: Catalog.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.huajiaoshu520.NinebotQemuIOS
+        MARKETING_VERSION: '0.2.0'
+        CURRENT_PROJECT_VERSION: '7'
+        SWIFT_OBJC_BRIDGING_HEADER: Native/Bridge.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LIBRARY_SEARCH_PATHS:
+          - '$(PROJECT_DIR)/deps/$(Q_PLATFORM)/lib'
+        OTHER_LDFLAGS:
+          - '-Wl,-force_load,$(PROJECT_DIR)/Build/$(Q_PLATFORM)/libTFT.a'
+          - '$(PROJECT_DIR)/Build/$(Q_PLATFORM)/libqemuutil.a'
+          - '$(PROJECT_DIR)/Build/$(Q_PLATFORM)/subprojects/dtc/libfdt/libfdt.a'
+          - '-lglib-2.0'
+          - '-lgmodule-2.0'
+          - '-lpcre2-8'
+          - '-lpixman-1'
+          - '-lffi'
+          - '-lintl'
+          - '-liconv'
+          - '-lz'
+          - '-framework VideoToolbox'
+          - '-framework CoreMedia'
+          - '-framework CoreVideo'
+          - '-Wl,-dead_strip'
+    info:
+      path: Build/AppInfo.plist
+      properties:
+        CFBundleDisplayName: Ninebot QEMU
+        CFBundleShortVersionString: '$(MARKETING_VERSION)'
+        CFBundleVersion: '$(CURRENT_PROJECT_VERSION)'
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIRequiresFullScreen: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: TFT Firmware
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [io.github.huajiaoshu520.ninebotqemu.firmware]
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: io.github.huajiaoshu520.ninebotqemu.firmware
+            UTTypeConformsTo: [public.data]
+            UTTypeDescription: TFT 固件
+            UTTypeTagSpecification:
+              public.filename-extension: [bin]
+schemes:
+  TFTLab:
+    build:
+      targets:
+        TFTLab: all
+    run:
+      config: Release
