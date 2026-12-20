@@ -54,13 +54,20 @@ final class VirtualBus: @unchecked Sendable {
     // original 2.5.17 display signals identical, including after a hot reload.
     func configureDisplay(_ profile: FirmwareImport.Profile) {
         queue.sync {
-            needsRideReady = profile == .patch15 || profile == .preview
+            needsRideReady = profile == .patch15
             published[0] = nil
         }
     }
     private var paired = false
     private var airTemp = 24
     private var charge = 85
+    // Power-on reason and charger state are separate on the virtual display.
+    // A parked display still runs its AP and sends data subscriptions.
+    private var chargeOnly = false
+    private var shutdown = false
+    private var chargeMinutes = 0
+    private var chargeFlags = 0
+    private var sentChargeFlags = 0
     private var rangeTenths = 740
     private var distanceMetres = 16_011_000
     private var clockValue = 0
@@ -116,10 +123,13 @@ final class VirtualBus: @unchecked Sendable {
     deinit { timer?.cancel() }
 
     /// Invoke immediately before QEMU system_reset, including power-on after shutdown.
-    func reset() {
+    func reset(chargeOnly: Bool = false) {
         queue.sync {
             guard !stopped else { return }
             state = Snapshot()
+            self.chargeOnly = chargeOnly
+            shutdown = false
+            sentChargeFlags = 0
             retries = 0
             input.removeAll()
             uart.discard()
@@ -131,6 +141,8 @@ final class VirtualBus: @unchecked Sendable {
             keyDown = false
             keyDue = 0
             powerDue = nil
+            bootRefresh.removeAll()
+            startAt = .infinity
             tank = nil
             speedSent = nil
             gearSent = nil
@@ -149,7 +161,7 @@ final class VirtualBus: @unchecked Sendable {
     func button(_ word: Int, hold: Bool = false) {
         guard [1,2,3,5,6,64,1024].contains(word) else { return }
         change {
-            guard $0.state.powered, $0.pendingKeys.count < 16 else { return }
+            guard $0.state.powered, !$0.chargeOnly, $0.pendingKeys.count < 16 else { return }
             $0.pendingKeys.append((word, hold ? 0.85 : 0.24))
         }
     }
@@ -171,6 +183,7 @@ final class VirtualBus: @unchecked Sendable {
     func speed(_ kmh: Double) {
         guard kmh.isFinite else { return }
         change { bus in
+            guard bus.chargeFlags == 0 else { return }
             if bus.state.driving { bus.zeroDrive() }
             bus.state.speed = min(99.9, max(0, kmh))
             bus.speedSent = nil
@@ -178,6 +191,7 @@ final class VirtualBus: @unchecked Sendable {
     }
     func watts(_ value: Int) {
         change {
+            guard $0.chargeFlags == 0 else { return }
             $0.cancelDrive()
             $0.state.watts = min(5000, max(-3000, value))
         }
@@ -186,6 +200,7 @@ final class VirtualBus: @unchecked Sendable {
     func drive(throttle: Double, brake: Bool) {
         guard throttle.isFinite else { return }
         change { bus in
+            guard bus.chargeFlags == 0 else { return }
             if !bus.state.driving {
                 bus.lastDrive = bus.now
                 bus.state.speed = min(60, bus.state.speed)
@@ -199,9 +214,22 @@ final class VirtualBus: @unchecked Sendable {
     func resetTrip() { change { $0.state.trip = 0 } }
     func nitro(_ active: Bool, level: Int? = nil) {
         change { bus in
+            guard bus.chargeFlags == 0 else { return }
             if let level { bus.state.nitroLevel = max(0, min(100, level)) }
             bus.state.nitroActive = active && bus.state.nitroLevel > 0
             bus.tank = bus.state.nitroActive ? (bus.now, bus.state.nitroLevel) : nil
+        }
+    }
+    func charging(active: Bool, soc: Int, minutes: Int, full: Bool) {
+        change { bus in
+            if active && bus.chargeFlags == 0 {
+                bus.zeroDrive()
+                bus.cancelNitro()
+                bus.modeCode = ""
+            }
+            bus.charge = min(100, max(0, soc))
+            bus.chargeMinutes = active && !full ? min(65534, max(0, minutes)) : 0
+            bus.chargeFlags = active ? (full ? 0x40 : 0x20) : 0
         }
     }
     func readings(soc: Int, range: Double, odometer: Double) {
@@ -235,6 +263,11 @@ final class VirtualBus: @unchecked Sendable {
             bus.state.trip = 0
             bus.pendingKeys.removeAll()
             if bus.keyDown { bus.send(3,0x61,[0,0]); bus.keyDown = false }
+            if bus.sentChargeFlags != 0 { bus.send(3,0x21,[0,0]) }
+            bus.sentChargeFlags = 0
+            bus.chargeFlags = 0
+            bus.chargeMinutes = 0
+            bus.shutdown = true
             bus.send(2,0x25,[0,0])
             bus.state.powered = false
             bus.powerDue = nil
@@ -303,7 +336,7 @@ final class VirtualBus: @unchecked Sendable {
             input += try uart.readAvailable()
             parseInput(t)
             if let at = powerDue, t >= at {
-                send(2,0x25,[1,0])
+                send(2,0x25,[chargeOnly ? 3 : 1,0])
                 powerDue = nil
                 state.powered = true
                 // The AP announces its topics before setting up the UI. Do
@@ -337,6 +370,7 @@ final class VirtualBus: @unchecked Sendable {
                     if let at = bootRefresh.first, t >= at {
                         bootRefresh.removeFirst()
                         published.removeAll()
+                        if chargeFlags != 0 { sentChargeFlags = 0 }
                         tempSent = nil
                         speedSent = nil
                         updateClock()
@@ -380,7 +414,7 @@ final class VirtualBus: @unchecked Sendable {
             switch (input[p+5],input[p+6]) {
             case (2,0x84) where body == [1,0]:
                 send(5,0,[0x84])
-                if !state.powered && powerDue == nil { powerDue = t+0.035 }
+                if !shutdown && !state.powered && powerDue == nil { powerDue = t+0.035 }
                 state.connected = true
             case (0x91,0x84) where body == [2]:
                 send(0x94,0x84,[1,0])
@@ -471,8 +505,15 @@ final class VirtualBus: @unchecked Sendable {
             // Wait for the firmware to subscribe to the power ratings.
             guard fields[2] != nil else { return }
         }
-        if publishTopic(2,[0xA4F6D064:charge,0xAC440AC5:rangeTenths,0xDDAA7A89:distanceMetres,
-                        0x179E08BC:clockValue,0xCF64F87E:2600,0x1B019A97:1300]) { return }
+        let readingSent = publishTopic(2,[0xA4F6D064:charge,0xAC440AC5:rangeTenths,0xDDAA7A89:distanceMetres,
+                        0xAD4A48AE:chargeMinutes,0x179E08BC:clockValue,0xCF64F87E:2600,0x1B019A97:1300])
+        // Send SOC and ETA before switching the guest screen. Resend the
+        // active state after the AP boot refresh, never on every timer tick.
+        if sentChargeFlags != chargeFlags {
+            send(3,0x21,Self.le16(chargeFlags))
+            sentChargeFlags = chargeFlags
+        }
+        if readingSent { return }
         if publishTopic(1,[0x72dd56ea:2,0x42416f9f:1]) { return }
         var ride: [UInt32:Int] = [0x17b28d98:modeCode == "P" ? 1:0,0x08890246:modeCode == "R" ? 1:0,
             0x1710f8b1:modeCode == "H" ? 1:0,0xe24a9d84:paired ? 1:0]

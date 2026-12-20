@@ -59,6 +59,7 @@ struct Console: View {
         if !store.hasFirmware{return "待导入"}
         if store.off{return "已下电"}
         if store.state.error != nil{return "已断开"}
+        if store.usable && store.plugged {return store.chargeMode == .parked ? "关机充电" : "开机充电"}
         if store.usable{return "本机运行"}
         return "启动中"
     }
@@ -73,7 +74,7 @@ struct Console: View {
             }
             Menu {
                 if store.hasFirmware {
-                    Button {store.power()} label:{Label(store.off ? "上电":"下电",systemImage:"power")}.disabled(!store.off && !store.usable)
+                    Button {store.power()} label:{Label(store.off || store.chargeMode == .parked ? "上电":"下电",systemImage:"power")}.disabled(!store.canCharge)
                     Button {store.reboot()} label:{Label("重新启动",systemImage:"arrow.clockwise")}.disabled(store.loading || tft_ready()==0)
                     Button {snap()} label:{Label("分享仪表截图",systemImage:"camera")}
                 }
@@ -123,7 +124,10 @@ struct Console: View {
             Meter().id(store.revision)
             if store.off {
                 Color.black
-                Button {store.power()} label:{Label("上电",systemImage:"power").font(.headline).padding(12).background(ember,in:Capsule()).foregroundStyle(.black)}
+                HStack(spacing:12) {
+                    Button {store.power()} label:{Label("上电",systemImage:"power").padding(12).background(ember,in:Capsule()).foregroundStyle(.black)}
+                    Button {tab=3;store.setChargeMode(.parked)} label:{Label("关机充电",systemImage:"bolt.fill").padding(12).background(cap,in:Capsule()).foregroundStyle(.white)}
+                }.font(.headline).disabled(!store.canCharge)
             } else if store.loading || !store.state.connected {
                 Color.black.opacity(0.76)
                 VStack(spacing:12){
@@ -151,12 +155,12 @@ struct Console: View {
     }
     private var tabs: some View {
         HStack(spacing:3) {
-            ForEach(0..<3,id:\.self){i in
-                let title=["手把","骑行","数据"][i]
+            ForEach(0..<4,id:\.self){i in
+                let title=["手把","骑行","数据","充电"][i]
                 Button {tab=i} label:{
                     HStack(spacing:6) {
-                        Image(systemName:["dpad","speedometer","slider.horizontal.3"][i]).font(.system(size:14))
-                        Text(title).font(.system(size:14,weight:.semibold))
+                        Image(systemName:["dpad","speedometer","slider.horizontal.3","bolt.fill"][i]).font(.system(size:14))
+                        Text(title).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                     }.frame(maxWidth:.infinity).frame(height:36)
                         .foregroundStyle(tab==i ? .white:quiet)
                         .background(tab==i ? cap:.clear,in:RoundedRectangle(cornerRadius:10))
@@ -170,11 +174,16 @@ struct Console: View {
             ScrollView(showsIndicators:false) {
                 VStack(spacing:12) {
                     switch tab{
+                    case 0...1 where store.plugged:
+                        Button("前往充电控制，拔线后恢复骑行"){tab=3}.buttonStyle(Key())
                     case 0: Pad(store:store)
                     case 1: Ride(store:store)
-                    default: Readings(store:store)
+                    case 2: Readings(store:store)
+                    default: Charging(store:store)
                     }
-                }.disabled(!store.usable).opacity(store.usable ? 1:0.55)
+                }.disabled(tab == 3 ? !store.canCharge : !store.usable)
+                .opacity((tab == 3 ? store.canCharge : store.usable) ? 1:0.55)
+                .id(tab)
                 .padding(.bottom,16)
             }.scrollDismissesKeyboard(.interactively)
         }
@@ -364,6 +373,72 @@ private struct Ride:View {
     }
 }
 
+private struct Charging: View {
+    @ObservedObject var store: Panel
+    private var minutes:Int { store.chargeMinutes }
+    private var full:Bool { store.batteryPercent == 100 }
+    private func mode(_ label:String,_ value:Panel.ChargeMode,_ id:String)->some View {
+        Button(label) { store.setChargeMode(value) }
+            .buttonStyle(Key(accent:store.chargeMode == value))
+            .accessibilityIdentifier(id)
+    }
+    private func preset(_ label:String,_ percent:Int,_ eta:Int)->some View {
+        Button(label) { store.setBattery(percent, minutes:eta, connect:true) }
+            .buttonStyle(Key(height:41)).accessibilityIdentifier("chargePreset\(percent)")
+    }
+    private func changeTime(_ delta:Int)->some View {
+        Button {
+            store.setBattery(store.batteryPercent, minutes:minutes + delta)
+        } label: {
+            Image(systemName:delta < 0 ? "minus" : "plus").font(.system(size:15,weight:.bold))
+                .frame(width:39,height:39).background(cap,in:RoundedRectangle(cornerRadius:11))
+        }.foregroundStyle(.white)
+        .disabled(delta < 0 ? minutes == 0 : minutes == 1440)
+        .accessibilityLabel(delta < 0 ? "减少一分钟" : "增加一分钟")
+    }
+    var body: some View {
+        VStack(spacing:13) {
+            HStack(spacing:7) {
+                mode(store.plugged ? "拔线" : "未插电",.unplugged,"chargeUnplug")
+                mode("开机充电",.running,"chargeHome")
+                mode("关机充电",.parked,"chargeParked")
+            }
+            HStack {
+                Label("电量",systemImage:store.plugged ? "battery.100percent.bolt" : "battery.75percent")
+                Spacer()
+                Text("\(store.batteryPercent)%").font(.title3.bold()).monospacedDigit().foregroundStyle(live)
+            }
+            Slider(value:Binding(get:{Double(store.batteryPercent)},set:{ store.setBattery(Int($0)) }),
+                   in:0...100,step:1).tint(live).accessibilityLabel("充电电量")
+            HStack {
+                Text("预计还需").foregroundStyle(quiet)
+                Spacer()
+                Text(full ? "已充满" : minutes == 0 ? "未知" : "\(minutes/60)h \(minutes%60)m").monospacedDigit().bold()
+                changeTime(-1)
+                changeTime(1)
+            }.disabled(full)
+            Slider(value:Binding(get:{Double(full ? 0 : minutes)},set:{store.setBattery(store.batteryPercent,minutes:Int($0))}),
+                   in:0...1440,step:1).disabled(full).accessibilityLabel("剩余分钟")
+            HStack(spacing:7) {
+                preset("17% · 4h54m",17,294)
+                preset("39% · 5h6m",39,306)
+                preset("充满",100,0)
+            }
+        }.panelBox()
+        VStack(spacing:10) {
+            Button {
+                store.toggleProgress()
+            } label: {
+                Label(store.advancingCharge ? "暂停演示" : "自动演示，每秒增加 1%",systemImage:store.advancingCharge ? "pause.fill":"play.fill")
+            }.buttonStyle(Key(accent:store.advancingCharge))
+                .disabled(!store.plugged || full).opacity(store.plugged && !full ? 1:0.5)
+                .accessibilityIdentifier("chargePlay")
+            Text("点预设可直接插电。切换开机与关机充电会重启模拟仪表。剩余时间调到 0 表示未知，画面由导入的固件决定。")
+                .font(.footnote).foregroundStyle(quiet).frame(maxWidth:.infinity,alignment:.leading)
+        }.panelBox()
+    }
+}
+
 private struct Readings:View {
     @ObservedObject var store:Panel
     @State private var updated=false
@@ -401,12 +476,12 @@ private struct About:View {
     var body:some View {
         NavigationStack {
             List {
-                Section("TFT Lab · 0.2.0") {
+                Section("TFT Lab · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")") {
                     Text("QEMU 10.1.2 · BES2003 TFT · TCI")
                     Text("固件在手机上解释执行，开机和画面更新会比实车慢。轻点画面可放大。模拟器仅使用本机虚拟数据。")
                 }
                 Section("导入 BIN"){
-                    Text("自备与 BES2003 匹配的 TFT 2.5.17、2.5.15 完整包或兼容 NOR 镜像。3.5.15 仅作同布局试验。请只使用可信来源的固件。")
+                    Text("自备与 BES2003 匹配的 TFT 2.5.17、2.5.15 完整包或兼容 NOR 镜像。请只使用可信来源的固件。")
                     Text("应用只在本机保存当前预览，下次启动会自动载入。导入失败会保留上次预览。")
                 }
                 NavigationLink("开源许可"){

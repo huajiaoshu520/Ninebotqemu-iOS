@@ -5,7 +5,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 info = plistlib.loads((root / 'Info.plist').read_bytes())
-required = {'Info.plist', info['CFBundleExecutable'], 'Preview.ttf', 'Preview-OFL.txt', 'Licenses.txt'}
+required = {'Info.plist', info['CFBundleExecutable'], 'Preview.ttf', 'Digits.ttf', 'Preview-OFL.txt', 'Licenses.txt'}
 allowed = required | {'Assets.car', 'PkgInfo', '_CodeSignature/CodeResources'}
 found = set()
 for f in root.rglob('*'):

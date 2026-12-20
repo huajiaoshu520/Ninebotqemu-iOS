@@ -10,10 +10,17 @@ func run() throws {
     let folder = URL(fileURLWithPath: args[3], isDirectory: true)
     let image = folder.appendingPathComponent("active.img")
     let profile = try FirmwareImport.prepare(source: source, output: image)
-    let font = try PreviewFont.prepare(ttf: fontSource, directory: folder)
+    let digits = fontSource.deletingLastPathComponent().appendingPathComponent("Digits.ttf")
+    let font = try PreviewFont.prepare(ttf: fontSource, digits: digits, directory: folder)
     let vm = try Engine(image: image, font: font, log: nil)
     vm.bus.configureDisplay(profile)
     vm.launch()
+
+    if args.count == 6, args[4] == "--charge" {
+        try ChargeSmoke(vm: vm, folder: URL(fileURLWithPath: args[5], isDirectory: true)).run()
+        print("PASS TFT \(profile.label) · powered and charge-only preview")
+        return
+    }
 
     let start = ProcessInfo.processInfo.systemUptime
     var first: Double?

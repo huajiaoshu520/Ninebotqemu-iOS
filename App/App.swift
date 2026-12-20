@@ -23,13 +23,6 @@ struct TFTLab: App {
     var hasFirmware: Bool { engine != nil }
     @Published var firmwareProfile = FirmwareImport.Profile.patch17
     private let profileKey = "localFirmwareProfile"
-    private let tryingKey = "localFirmwareStarting"
-    private var trialStart:TimeInterval?
-    private func notePreviewLaunch() {
-        let experimental = firmwareProfile == .preview
-        UserDefaults.standard.set(experimental, forKey:tryingKey)
-        trialStart = experimental ? ProcessInfo.processInfo.systemUptime : nil
-    }
     @Published var error: String?
     @Published var mode = ""
     @Published var gear = "E"
@@ -37,6 +30,14 @@ struct TFTLab: App {
     @Published var isKW = false
     @Published var ble = false
     @Published var off = false
+    enum ChargeMode { case unplugged, running, parked }
+    @Published private(set) var chargeMode: ChargeMode = .unplugged
+    @Published private(set) var batteryPercent = 85
+    @Published private(set) var chargeMinutes = 306
+    @Published private(set) var advancingCharge = false
+    private var nextChargeStep = 0.0
+    var canCharge: Bool { usable || (off && !loading && tft_ready() != 0) }
+    var plugged: Bool { chargeMode != .unplugged }
     @Published var revision = 0
     @Published var input = Entry()
     private(set) var engine: Engine?
@@ -67,19 +68,15 @@ struct TFTLab: App {
                 do { try await install(first) }
                 catch { self.error=error.localizedDescription }
             }
-            if engine == nil {
-                let interrupted = UserDefaults.standard.bool(forKey:tryingKey)
-                if !interrupted, let stored = UserDefaults.standard.string(forKey:key),
-                   (try? image.resourceValues(forKeys:[.fileSizeKey]).fileSize) == 0x1000000 {
-                    name = stored
-                    firmwareProfile = FirmwareImport.Profile(rawValue:UserDefaults.standard.string(forKey:profileKey) ?? "") ?? .patch17
-                    notePreviewLaunch()
-                    try await startEngine()
-                } else if interrupted {
-                    UserDefaults.standard.removeObject(forKey:key)
-                    UserDefaults.standard.removeObject(forKey:tryingKey)
-                    error="上次试验预览未完成启动。请选择其他兼容固件，原文件仍在原位置。"
-                }
+            // Resume only profiles the importer still supports. An obsolete
+            // cached image must never be treated as a different TFT version.
+            if engine == nil, let stored = UserDefaults.standard.string(forKey:key),
+               let version = UserDefaults.standard.string(forKey:profileKey),
+               let profile = FirmwareImport.Profile(rawValue:version),
+               (try? image.resourceValues(forKeys:[.fileSizeKey]).fileSize) == 0x1000000 {
+                name = stored
+                firmwareProfile = profile
+                try await startEngine()
             }
         } catch { self.error = error.localizedDescription }
         loading = false
@@ -121,7 +118,6 @@ struct TFTLab: App {
         }.value
         firmwareProfile = profile
         UserDefaults.standard.set(profile.rawValue,forKey:profileKey)
-        notePreviewLaunch()
         name = url.lastPathComponent
         UserDefaults.standard.set(name,forKey:key)
         if engine == nil { try await startEngine() }
@@ -144,28 +140,75 @@ struct TFTLab: App {
     func reboot(reload:Bool=false) {
         guard let engine, tft_ready() != 0 else {return}
         off=false;mode="";hold=false
+        advancingCharge = false
+        if reload {
+            chargeMode = .unplugged
+            publishCharge()
+        }
         engine.bus.configureDisplay(firmwareProfile)
-        engine.restart(reload:reload)
+        engine.restart(reload:reload, chargeOnly:chargeMode == .parked)
         revision += 1
         state = engine.bus.snapshot
     }
     func power() {
         if off {reboot()}
+        else if plugged { setChargeMode(chargeMode == .parked ? .running : .parked) }
         else if usable { bus?.powerOff(); off=true; mode="" }
+    }
+    private func publishCharge() {
+        bus?.charging(active:plugged, soc:batteryPercent, minutes:chargeMinutes, full:batteryPercent == 100)
+    }
+    func setChargeMode(_ target: ChargeMode) {
+        guard canCharge, target != chargeMode else { return }
+        let wasParked = chargeMode == .parked
+        advancingCharge = false
+        chargeMode = target
+        mode = ""
+        hold = false
+        publishCharge()
+        // Only a change in the power-on reason needs a guest reset.
+        if wasParked && !plugged {
+            bus?.powerOff()
+            off = true
+        } else if wasParked || target == .parked || off {
+            reboot()
+        }
+    }
+    func setBattery(_ percent: Int, minutes: Int? = nil, connect: Bool = false) {
+        advancingCharge = false
+        batteryPercent = min(100, max(0, percent))
+        input.soc = String(batteryPercent)
+        if let minutes { chargeMinutes = min(1440, max(0, minutes)) }
+        if connect && !plugged {
+            setChargeMode(off ? .parked : .running)
+        } else {
+            publishCharge()
+        }
+    }
+    func toggleProgress() {
+        guard plugged, usable, batteryPercent < 100 else { return }
+        advancingCharge.toggle()
+        nextChargeStep = ProcessInfo.processInfo.systemUptime + 1
+    }
+    private func advanceCharge() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard advancingCharge, usable, now >= nextChargeStep else { return }
+        nextChargeStep = now + 1
+        let remaining = 100 - batteryPercent
+        guard remaining > 0 else { advancingCharge = false; return }
+        chargeMinutes -= (chargeMinutes + remaining / 2) / remaining
+        batteryPercent += 1
+        input.soc = String(batteryPercent)
+        if batteryPercent == 100 { advancingCharge = false }
+        publishCharge()
     }
     func pulse() {
         guard let s=bus?.snapshot else{return}
-        // If experimental firmware exits during startup, next launch can
-        // still get to the importer without restarting the same preview.
-        if let start=trialStart, s.powered, s.connected, s.error == nil,
-           ProcessInfo.processInfo.systemUptime-start > 12 {
-            UserDefaults.standard.removeObject(forKey:tryingKey)
-            trialStart=nil
-        }
         if s.powered != state.powered || s.connected != state.connected || s.error != state.error ||
             s.tireError != state.tireError || s.tiresReady != state.tiresReady ||
             s.speed != state.speed || s.watts != state.watts || s.driving != state.driving ||
             s.brake != state.brake || s.throttle != state.throttle || s.trip != state.trip || s.nitroLevel != state.nitroLevel || s.nitroActive != state.nitroActive {state=s}
+        if advancingCharge { advanceCharge() }
     }
     func selectGear(_ value:String) {
         if !mode.isEmpty { choose("") }
@@ -184,6 +227,7 @@ struct TFTLab: App {
               let f=decimal(e.front),let r=decimal(e.rear),(0...9.9).contains(f),(0...9.9).contains(r),
               let ft=Int(e.fTemp),let rt=Int(e.rTemp),(-40...125).contains(ft),(-40...125).contains(rt)
         else {error="请检查数值。电量为 0–100%，胎压为 0–9.9 bar，胎温为 −40–125 ℃。";return}
+        if soc != batteryPercent { setBattery(soc) }
         bus?.readings(soc:soc,range:range,odometer:km)
         bus?.temperature(temp)
         bus?.tires(front:f,frontTemp:ft,rear:r,rearTemp:rt)

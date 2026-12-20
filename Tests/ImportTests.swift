@@ -12,15 +12,28 @@ enum ImportTests {
         let marker = Data("previous image".utf8)
         try marker.write(to: output)
 
-        func reject(_ source: URL, preserving old: Data) throws {
+        func reject(_ source: URL, preserving old: Data, reason: String? = nil) throws {
             do {
                 try FirmwareImport.prepare(source: source, output: output)
                 fatalError("Invalid input accepted")
-            } catch is FirmwareImport.Failure {
+            } catch let error as FirmwareImport.Failure {
+                if let reason {
+                    precondition(error.errorDescription == reason, "Unexpected failure: \(error.localizedDescription)")
+                }
                 let bytes = try Data(contentsOf: output)
                 precondition(bytes == old, "Rejected input changed prior image")
             }
         }
+        let unsupported = "未支持的 TFT 版本 3.5.15。请选择 2.5.17 或 2.5.15。"
+        // Reach the version check without shipping firmware or needing a valid ZIP.
+        var header = Data(count: 0x80 + 22)
+        header.replaceSubrange(0..<4, with: "D2X5".utf8)
+        header[0x13] = 0x80
+        header.replaceSubrange(0x14..<0x18, with: [0, 3, 5, 15])
+        header.replaceSubrange(0x80..<0x84, with: [0x50, 0x4b, 3, 4])
+        try header.write(to: input)
+        try reject(input, preserving: marker, reason: unsupported)
+        print("PASS rejected TFT 3.5.15 before component parsing")
         for invalid in [Data(), Data("D2X5".utf8), Data(repeating:0, count:16),
                         Data(repeating:0xff, count:0x1000000), Data(count:0x1000001)] {
             try invalid.write(to:input)
@@ -35,6 +48,13 @@ enum ImportTests {
             let installed = try Data(contentsOf:output)
             let unchanged = try Data(contentsOf:fixture)
             precondition(original == unchanged && installed.count == 16 * 1024 * 1024)
+            if profile == .patch15, original.starts(with: "D2X5".utf8) {
+                var relabeled = original
+                relabeled[0x15] = 3
+                try relabeled.write(to: input)
+                try reject(input, preserving: installed, reason: unsupported)
+                print("PASS rejected relabeled TFT 3.5.15 and preserved installed 2.5.15")
+            }
             try Data(original.prefix(32)).write(to:input)
             try reject(input, preserving:installed)
             print("PASS user input \(profile.label)")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make an offline preview TTF with no prebuilt ROM or local font dependency."""
+"""Make the two offline preview fonts without shipping a prebuilt ROM."""
 import argparse
 import hashlib
 import io
@@ -46,12 +46,24 @@ def ensure_input(cache, name, offline):
         atomic_write(path, data)
     return path
 
+PANEL_CHARS = set(range(32,127)) | {ord(c) for c in '°℃℉−·•…↔↕↑↓←→▶◀▲▼⚠×²³'}
+
+def serialize(font, family):
+    for name_id, value in [(1,family), (2,"Regular"), (3,family+" 1.0"),
+                           (4,family), (6,family.replace(" ","")+"-Regular"),
+                           (16,family), (17,"Regular")]:
+        font["name"].removeNames(nameID=name_id)
+        font["name"].setName(value,name_id,3,1,0x409)
+    buf = io.BytesIO()
+    font.save(buf)
+    return buf.getvalue()
+
 def build(ttf):
     from fontTools.ttLib import TTFont
     from fontTools import subset
     from fontTools.varLib.instancer import instantiateVariableFont
     font = TTFont(ttf, recalcTimestamp=False)
-    chars = set(range(32,127)) | {ord(c) for c in '°℃℉−·•…↔↕↑↓←→▶◀▲▼⚠×²³'}
+    chars = PANEL_CHARS.copy()
     for lead in range(0xa1,0xf8):
         for trail in range(0xa1,0xff):
             c = bytes([lead,trail]).decode("gb2312","ignore")
@@ -65,13 +77,35 @@ def build(ttf):
     sub.populate(unicodes=chars)
     sub.subset(font)
     instantiateVariableFont(font, {"wght":600}, inplace=True)
-    for name_id, value in [(1,"TFT Preview"), (2,"Regular"), (3,"TFT Preview 1.0"),
-                           (4,"TFT Preview"), (6,"TFTPreview-Regular"),(16,"TFT Preview"), (17,"Regular")]:
-        font["name"].removeNames(nameID=name_id)
-        font["name"].setName(value,name_id,3,1,0x409)
-    buf = io.BytesIO()
-    font.save(buf)
-    return buf.getvalue()
+    # The TFT rasterizer measures from the top of each line. Raise the
+    # preview baseline by 0.12 em without changing line height or outlines.
+    metrics = font["hhea"]
+    if (font["head"].unitsPerEm, metrics.ascent, metrics.descent) != (1000, 1160, -288):
+        raise ValueError("Preview font metrics changed; review the baseline calibration")
+    metrics.ascent, metrics.descent = 1040, -408
+    return serialize(font, "TFT Preview")
+
+def build_digits(preview):
+    from fontTools.ttLib import TTFont
+    from fontTools import subset
+    font = TTFont(io.BytesIO(preview), recalcTimestamp=False)
+    sub = subset.Subsetter()
+    sub.populate(unicodes=PANEL_CHARS)
+    sub.subset(font)
+    # Factory speed and charge labels use a separate face. The 140 px charge
+    # label applies -40 px tracking. Allow ~121 px advance for ~81 px centres.
+    # Keep the original line height and centre each outline in its new cell.
+    font["hhea"].ascent, font["hhea"].descent = 860, -588
+    advance = 862
+    cmap = font.getBestCmap()
+    for c in "0123456789":
+        name = cmap[ord(c)]
+        glyph = font["glyf"][name]
+        dx = (advance - glyph.xMax - glyph.xMin) // 2
+        glyph.coordinates.translate((dx, 0))
+        glyph.recalcBounds(font["glyf"])
+        font["hmtx"][name] = (advance, glyph.xMin)
+    return serialize(font, "TFT Digits")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -85,20 +119,25 @@ def main():
     cache.mkdir(parents=True,exist_ok=True)
     ttf, license_file, tools = [ensure_input(cache, k,args.offline) for k in INPUTS]
     target = out/"Preview.ttf"
+    digits = out/"Digits.ttf"
     notice = out/"Preview-OFL.txt"
     stamp = out/"stamp.sha256"
     key = digest(Path(__file__).read_bytes())
-    if target.exists() and notice.exists() and stamp.exists():
-        if stamp.read_text() == key + " " + digest(target.read_bytes()) + " " + digest(notice.read_bytes()):
+    def cache_stamp():
+        return " ".join([key] + [digest(path.read_bytes()) for path in (target,digits,notice)])
+    if all(path.exists() for path in (target,digits,notice,stamp)):
+        if stamp.read_text() == cache_stamp():
             return
     sys.path.insert(0, str(tools.resolve()/TOOLS/"Lib"))
     data = build(ttf)
-    credit = b"TFT Preview is a 600-weight subset of Noto Sans SC.\n" + GOOGLE.encode() + b"\n\n"
+    large = build_digits(data)
+    credit = b"TFT Preview and TFT Digits are 600-weight subsets of Noto Sans SC.\n" + GOOGLE.encode() + b"\n\n"
     text = credit + license_file.read_bytes()
     atomic_write(target, data)
+    atomic_write(digits, large)
     atomic_write(notice, text)
-    atomic_write(stamp, (key+" "+digest(data)+" "+digest(text)).encode("ascii"))
-    print(f"{target}: {len(data)} bytes")
+    atomic_write(stamp, cache_stamp().encode("ascii"))
+    print(f"{target}: {len(data)} bytes, {digits}: {len(large)} bytes")
 
 if __name__ == '__main__':
     main()

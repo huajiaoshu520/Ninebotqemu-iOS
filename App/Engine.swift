@@ -37,9 +37,9 @@ final class Engine: @unchecked Sendable {
         self.thread = thread
         thread.start()
     }
-    func restart(reload: Bool) {
+    func restart(reload: Bool, chargeOnly: Bool = false) {
         guard tft_ready() != 0 else { return }
-        bus.reset()
+        bus.reset(chargeOnly: chargeOnly)
         tft_reset(reload ? 1 : 0)
     }
 }
