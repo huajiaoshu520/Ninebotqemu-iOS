@@ -57,7 +57,7 @@ final class ChargeSmoke {
         return off ? red == 0 : red > 150
     }
 
-    private func capture(_ name: String, level: Int, off: Bool = false, boot: Bool = false,
+    private func capture(_ name: String, level: Int? = nil, off: Bool = false, boot: Bool = false,
                          condition: () -> Bool = { true }) throws {
         let start = now
         let initial = stamp
@@ -69,7 +69,7 @@ final class ChargeSmoke {
             if let error = status.error { throw FirmwareImport.Failure(error) }
             stamp = tft_frame(&pixels, stamp)
             guard stamp != initial, status.powered, status.connected, (!boot || now - start > 10),
-                  matches(level: level, off: off), condition() else {
+                  level.map({ matches(level: $0, off: off) }) ?? true, condition() else {
                 matched = nil
                 continue
             }
@@ -83,7 +83,7 @@ final class ChargeSmoke {
             if matched == nil { matched = now }
             if let matched, now - matched > (boot ? 0.8 : 0.35) {
                 try save(name)
-                print("PASS \(name) · \(level) lit segments")
+                print("PASS \(name)")
                 return
             }
         }
@@ -93,6 +93,67 @@ final class ChargeSmoke {
 
     private func sample(_ rows: Range<Int>) -> [UInt32] {
         rows.flatMap { y in pixels[(854 * y + 310)..<(854 * y + 544)] }
+    }
+
+    // Check the rendered stock panel, not just the readings the host requested.
+    // Separate runs of white columns catch overlapping digits, including 100%.
+    private func stockDigits(_ count: Int) -> Bool {
+        var first = 480, last = 0, runs = 0
+        var previous = false
+        for x in 308...546 {
+            var white = false
+            for y in 176...305 {
+                let p = pixels[854 * y + x]
+                if (p >> 16) & 255 >= 190 && (p >> 8) & 255 >= 190 && p & 255 >= 190 {
+                    first = min(first, y)
+                    last = max(last, y)
+                    white = true
+                }
+            }
+            if white && !previous { runs += 1 }
+            previous = white
+        }
+        return runs == count && last - first > 95 && abs(first + last - 479) <= 6
+    }
+
+    private func greenPixels(_ xs: Range<Int>, y: Int) -> Int {
+        xs.filter { x in
+            let p = pixels[854 * y + x]
+            return (p >> 16) & 255 < 100 && (p >> 8) & 255 > 150 && p & 255 < (p >> 8) & 255
+        }.count
+    }
+
+    func runStock() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try capture("stock-home", boot: true) {
+            self.vm.bus.snapshot.tiresReady && self.stockDigits(1)
+        }
+        let baseline = sample(170..<305)
+        vm.bus.gear("F")
+        vm.bus.speed(36)
+        vm.bus.watts(1490)
+        vm.bus.readings(soc: 76, range: 88, odometer: 2391)
+        try capture("stock-ride") {
+            self.stockDigits(2) && (119...124).contains(self.greenPixels(347..<507, y: 456))
+        }
+        vm.bus.charging(active: true, soc: 39, minutes: 306, full: false)
+        try capture("stock-39") {
+            self.stockDigits(2) && (59...65).contains(self.greenPixels(347..<507, y: 456))
+                && self.greenPixels(580..<620, y: 240) > 15
+        }
+        vm.bus.charging(active: true, soc: 100, minutes: 0, full: true)
+        try capture("stock-full") {
+            self.stockDigits(3) && self.greenPixels(347..<507, y: 456) > 155
+                && self.greenPixels(230..<275, y: 240) > 15
+        }
+        vm.bus.charging(active: false, soc: 65, minutes: 0, full: false)
+        try capture("stock-unplug") { self.sample(170..<305) == baseline }
+        vm.bus.charging(active: true, soc: 17, minutes: 294, full: false)
+        vm.restart(reload: false, chargeOnly: true)
+        try capture("stock-off-17") {
+            self.stockDigits(2) && self.greenPixels(347..<507, y: 456) == 0
+                && self.greenPixels(500..<570, y: 370) > 10
+        }
     }
 
     func run() throws {

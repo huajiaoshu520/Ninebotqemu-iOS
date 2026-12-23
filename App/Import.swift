@@ -12,21 +12,39 @@ enum FirmwareImport {
     private static let flashSize = 0x1000000
     private static let xip = 0x380000..<0x800000
     private static let graphics = "nuttx_a7_psram_xip.bin"
-    private static let components: [String: Range<Int>] = [
-        "nuttx_ota.bin": 0x40000..<(0x40000 + 0x7be4c),
-        "nuttx_ap.bin": 0xc0000..<(0xc0000 + 0x24ff7c),
-        "nuttx_a7.bin": 0x340000..<(0x340000 + 0x301e4),
-        graphics: xip
-    ]
+    private struct Partition {
+        let range: Range<Int>
+        let digest: String
+    }
 
-    // These fingerprints constrain the supported board revisions without
-    // shipping any OTA, AP, A7 or graphics partition in the app.
-    private static let baseHashes = [
-        "nuttx_ota.bin": "bed9a994480cf353e09fb76532da9bbdfa50305f5dffb5b9d9efa8a3ce75f831",
-        "nuttx_ap.bin": "23ca0756da97dd932f732bb8ae9976284763ed0f92389e27aa2db4a969c96b75",
-        "nuttx_a7.bin": "bb43d813c36e37d54541529eae5c1e5b031814e6be6cc369c702d7990d971b97"
-    ]
-    private static let norPrefixHash = "3f1a0dada46f326fef41900474e85b733051ad6fc1891f647b5f16ac1f54396c"
+    // Match a complete platform, never a mixture of AP/A7/OTA revisions.
+    // The graphics partition has variable length so that themes can be previewed.
+    private struct Layout {
+        let norPrefixHash: String
+        let fixed: [String: Partition]
+
+        var components: [String: Range<Int>] {
+            var ranges = fixed.mapValues { $0.range }
+            ranges[graphics] = xip
+            return ranges
+        }
+
+        static let v25 = Layout(
+            norPrefixHash: "3f1a0dada46f326fef41900474e85b733051ad6fc1891f647b5f16ac1f54396c",
+            fixed: [
+                "nuttx_ota.bin": Partition(range: 0x40000..<0xbbe4c, digest: "bed9a994480cf353e09fb76532da9bbdfa50305f5dffb5b9d9efa8a3ce75f831"),
+                "nuttx_ap.bin": Partition(range: 0xc0000..<0x30ff7c, digest: "23ca0756da97dd932f732bb8ae9976284763ed0f92389e27aa2db4a969c96b75"),
+                "nuttx_a7.bin": Partition(range: 0x340000..<0x3701e4, digest: "bb43d813c36e37d54541529eae5c1e5b031814e6be6cc369c702d7990d971b97")
+            ])
+        static let v262 = Layout(
+            norPrefixHash: "33ea2563cac46305b341bc18ae3919c3ea7091a9d4daab54d9479efe93d35d78",
+            fixed: [
+                "nuttx_ota.bin": Partition(range: 0x40000..<0xbd180, digest: "f09c50a63a3933da1e79f59c7827166a12394d9f37de23af7b654d897a121091"),
+                "nuttx_ap.bin": Partition(range: 0xc0000..<0x3184e4, digest: "f71e45d2929f2e1c2591c1fd401f00c7aba797e67e21a53c450cc8ff4508c988"),
+                "nuttx_a7.bin": Partition(range: 0x340000..<0x35db3c, digest: "0fa005383de8e5da78d8eab07a36ba3b42117c41a12a2bb805d495c076ac12f7")
+            ])
+    }
+
     private static let vectorHash = "3daacc6319950c5c8cf8daa63cf62cdb6f30010fdc282a57d0ecc0e8469e365f"
 
     private static func sha256(_ bytes: Data) -> String {
@@ -34,9 +52,12 @@ enum FirmwareImport {
     }
 
     enum Profile: String, Sendable {
+        case patch262 = "2.6.2"
         case patch17 = "2.5.17"
         case patch15 = "2.5.15"
         case rawNOR = "NOR"
+        case rawNOR262 = "NOR · 2.6.2"
+        var uses262Layout: Bool { self == .patch262 || self == .rawNOR262 }
         var label: String { rawValue }
     }
 
@@ -54,7 +75,8 @@ enum FirmwareImport {
         if input.count == flashSize {
             // Only an emulator-compatible flash layout is accepted. The
             // second bank must be erased, including its bank switch marker.
-            guard sha256(input.prefix(xip.lowerBound)) == norPrefixHash,
+            let prefix = sha256(input.prefix(xip.lowerBound))
+            guard prefix == Layout.v25.norPrefixHash || prefix == Layout.v262.norPrefixHash,
                   input[xip.upperBound...].allSatisfy({ $0 == 0xff }) else {
                 throw Failure("NOR 镜像的基础布局与当前模拟器不符")
             }
@@ -64,7 +86,7 @@ enum FirmwareImport {
                 throw Failure("NOR 镜像的图形组件长度或向量无效")
             }
             image = input
-            profile = .rawNOR
+            profile = prefix == Layout.v262.norPrefixHash ? .rawNOR262 : .rawNOR
         } else {
             let raw = try input.starts(with: "D2X5".utf8) ? input : NinebotTEA().decrypt(input)
             (image, profile) = try package(raw)
@@ -96,14 +118,17 @@ enum FirmwareImport {
             throw Failure("固件容器格式不匹配")
         }
         let profile: Profile
+        let layout: Layout
         let code = try raw.tftBE32(0x14)
         switch code {
-        case 0x00020511: profile = .patch17
-        case 0x0002050f: profile = .patch15
+        case 0x00020602: (profile, layout) = (.patch262, .v262)
+        case 0x00020511: (profile, layout) = (.patch17, .v25)
+        case 0x0002050f: (profile, layout) = (.patch15, .v25)
         default:
-            throw Failure("未支持的 TFT 版本 \(code >> 16).\((code >> 8) & 255).\(code & 255)。请选择 2.5.17 或 2.5.15。")
+            throw Failure("未支持的 TFT 版本 \(code >> 16).\((code >> 8) & 255).\(code & 255)。请选择 2.6.2、2.5.17 或 2.5.15。")
         }
-        let entries = try directory(raw)
+        let components = layout.components
+        let entries = try directory(raw, components: components)
         // Start with erased NOR. All bytes come from the user's files.
         var image = Data(repeating: 0xff, count: flashSize)
         for (name, range) in components {
@@ -122,7 +147,7 @@ enum FirmwareImport {
                     throw Failure("TFT \(profile.rawValue) 的图形向量与 BES2003 不兼容")
                 }
             } else {
-                guard part.count == range.count, sha256(part) == baseHashes[name] else {
+                guard part.count == range.count, sha256(part) == layout.fixed[name]?.digest else {
                     throw Failure("TFT \(profile.rawValue) 的 \(name) 与模拟器不兼容。")
                 }
             }
@@ -177,7 +202,7 @@ enum FirmwareImport {
 
     // Only known component/checksum pairs are permitted. Central-directory offsets
     // are relative to the embedded archive, not the beginning of the D2X5 file.
-    private static func directory(_ raw: Data) throws -> [String: Member] {
+    private static func directory(_ raw: Data, components: [String: Range<Int>]) throws -> [String: Member] {
         let invalid = Failure("固件 ZIP 目录或组件清单无效")
         let base = 0x80
         let lower = max(base, raw.count - 22 - 65535 - 7)

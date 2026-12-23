@@ -16,12 +16,30 @@ func run() throws {
     vm.bus.configureDisplay(profile)
     vm.launch()
 
+    if args.count == 6, args[4] == "--stock" {
+        try ChargeSmoke(vm: vm, folder: URL(fileURLWithPath: args[5], isDirectory: true)).runStock()
+        print("PASS TFT \(profile.label) · stock speed, battery and charging")
+        return
+    }
     if args.count == 6, args[4] == "--charge" {
         try ChargeSmoke(vm: vm, folder: URL(fileURLWithPath: args[5], isDirectory: true)).run()
         print("PASS TFT \(profile.label) · powered and charge-only preview")
         return
     }
 
+    let swap = args.count == 6 && args[4] == "--switch"
+    try checkPanel(vm, profile: profile, requireTires: swap)
+    if swap {
+        for next in [URL(fileURLWithPath: args[5]), source] {
+            let updated = try FirmwareImport.prepare(source: next, output: image)
+            vm.bus.configureDisplay(updated)
+            vm.restart(reload: true)
+            try checkPanel(vm, profile: updated, requireTires: true)
+        }
+    }
+}
+
+func checkPanel(_ vm: Engine, profile: FirmwareImport.Profile, requireTires: Bool) throws {
     let start = ProcessInfo.processInfo.systemUptime
     var first: Double?
     var stamp: UInt64 = 0
@@ -50,7 +68,7 @@ func run() throws {
             driving = true
         }
         if elapsed > 14, driving, status.powered, status.connected, status.error == nil,
-           status.speed == 25, status.watts == -663, lit > 2 {
+           status.speed == 25, status.watts == -663, lit > 2, !requireTires || status.tiresReady {
             print("PASS TFT \(profile.label) · \(lit) non-black panel updates · virtual controls active")
             return
         }

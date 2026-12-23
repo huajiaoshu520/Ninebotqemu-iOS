@@ -151,12 +151,16 @@ static void ios_pixel_batch(DisasContext *dc,bool thumb) {
     switch (pc) {
     case 0x3423d3fc:
         op=10; len=4; signature="36c43eb558f6f540f2c33ee59c0323d24e82bbe7b40720a871e47ff85a410c40"; break;
+    case 0x34191044: /* 2.6.2 */
     case 0x3418eb54:
         op=1; len=62; signature="77aa827d956e60ded21b003e36f0a6b24440f21fa9424fa1e6c2539f3e645a83"; break;
+    case 0x3418b468: /* 2.6.2 */
     case 0x34188f78:
         op=2; len=62; signature="5c6c32a29bcbdad0c9f7c26658ecab1eb5d6359945d094b89c429c8d7fd33051"; break;
+    case 0x341b8e0e: /* 2.6.2 */
     case 0x341b68a2:
         op=3; len=106; signature="1d4416192d7d4ea3a31dfc8334a98a7cbde18bfcb19d4546864fcad25f75f732"; break;
+    case 0x34130460: /* 2.6.2 */
     case 0x3412df68:
         op=5; len=104; signature="325048f7296d852afdd3a6ca2f3a257fc0494ad592f1cf9a23b4106d85e14e4f"; break;
     case 0x3438a20e:

@@ -28,10 +28,13 @@
 
 | 文件 | 支持情况 |
 | --- | --- |
+| TFT 2.6.2 | 已测试原厂 0262.bin 和宝马 iD6 R7 的 2.6.2 预览包，支持模拟车速、电量、续航、总里程、胎压和充电 |
 | TFT 2.5.17、2.5.15 | 已用基础组件匹配的完整包测试导入、开机和虚拟控制器 |
 | 原始 NOR | 限基础分区和向量匹配的 16 MiB 镜像 |
 
 支持符合上述布局的 D2X5 容器、对应的加密包及原始镜像。文件最大 16 MiB。版本号相同的不同平台固件也可能不兼容。模拟效果不能用来判断实车兼容性。
+
+原厂 2.6.2 首次启动时可能直接进入主表，固件日志会显示 `first boot -> hide anim`。2.6.2 的开机视频由虚拟仪表自行解码。
 
 兼容的 H.264 开机动画由 VideoToolbox 解码，画面仍由客机绘制。未识别的格式保留普通解释执行。系统使用由 [Noto Sans SC 生成的两套预览字体](Font/README.md)。原厂车速和充电大字单独校正基线与字距。升级后重新启动应用即可使用，无需修改或重新导入固件。字形和字距可能与实车不同。
 
@@ -68,9 +71,15 @@ zsh build-ios.sh dev
 ~~~sh
 # 无固件也能测试字体、非法输入和旧镜像保护
 bash Tests/run.sh
+# 可传入多个本地样本，检查组件布局、NOR 重新导入及损坏镜像拒绝逻辑
+bash Tests/run.sh /path/to/0262.bin /path/to/another-full-package.bin
 # 在已完成 sim 构建且已启动模拟器时，用本地完整包测试开机与控制器
 zsh smoke.sh /path/to/your-firmware.bin
-# 可选，检查使用中央绿色充电环的 854×480 主题并保存模拟器画面
+# 可选，在同一进程中切到另一个版本再切回，检查启动、虚拟控制器和胎压
+zsh smoke.sh /path/to/0262.bin --switch /path/to/2.5.17.bin
+# 可选，检查原厂布局的车速、底部电量条、充电大字、拔线和关机充电，保存仪表画面
+zsh smoke.sh /path/to/0262.bin --stock "$PWD/Build/stock"
+# 可选，检查使用红色双侧表盘和中央绿色充电环的 854×480 主题
 zsh smoke.sh /path/to/compatible-theme.bin --charge "$PWD/Build/charge"
 # 在 Git 工作树中检查暂存内容
 python3 Tests/check-sources.py

@@ -50,10 +50,12 @@ final class VirtualBus: @unchecked Sendable {
     private var isKW = false
     private var modeCode = ""
     private var needsRideReady = false
+    private var uses262Layout = false
     // The MIUI display expects a separate virtual READY indication. Keep the
     // original 2.5.17 display signals identical, including after a hot reload.
     func configureDisplay(_ profile: FirmwareImport.Profile) {
         queue.sync {
+            uses262Layout = profile.uses262Layout
             needsRideReady = profile == .patch15
             published[0] = nil
         }
@@ -360,7 +362,7 @@ final class VirtualBus: @unchecked Sendable {
                         if retries < 6 {
                             retries += 1
                             control.discard()
-                            tireSetup = TireSetup(start: t + 0.4 * Double(retries))
+                            tireSetup = TireSetup(uses262Layout: uses262Layout, start: t + 0.4 * Double(retries))
                         } else {
                             state.tireError = "此镜像的虚拟胎压不可用"
                         }
@@ -444,11 +446,14 @@ final class VirtualBus: @unchecked Sendable {
             layout.append(Field(code,width))
         }
         guard total <= 254*8 else { return }
+        // 2.6.2 moves these three readings together, while the clock, ETA
+        // and rated power remain on topic 2. Reject partial subscriptions.
+        let readings = [Field(0xA4F6D064,8),Field(0xAC440AC5,16),Field(0xDDAA7A89,32)]
         let required: [Field]
         switch id {
         case 0: required = [Field(0x7E765289,16),Field(0x7FF07632,1),Field(0xCED8CD19,4)]
-        case 1: required = [Field(0x72dd56ea,2),Field(0x42416f9f,1)]
-        case 2: required = [Field(0xA4F6D064,8),Field(0xAC440AC5,16),Field(0xDDAA7A89,32),Field(0x179E08BC,24),Field(0xCF64F87E,16),Field(0x1B019A97,16)]
+        case 1: required = [Field(0x72dd56ea,2),Field(0x42416f9f,1)] + (uses262Layout ? readings : [])
+        case 2: required = [Field(0x179E08BC,24),Field(0xCF64F87E,16),Field(0x1B019A97,16)] + (uses262Layout ? [] : readings)
         case 3:
             state.tiresReady = false
             guard layout == TireSetup.original || layout == TireSetup.virtual else {
@@ -457,7 +462,7 @@ final class VirtualBus: @unchecked Sendable {
             }
             state.tireError = nil
             retries = 0
-            tireSetup = TireSetup(start: t+0.4)
+            tireSetup = TireSetup(uses262Layout: uses262Layout, start: t+0.4)
             fields[3] = TireSetup.virtual
             return
         default: return
@@ -501,20 +506,23 @@ final class VirtualBus: @unchecked Sendable {
             tempSent = airTemp
         }
         if t >= nextReplay { published[3] = nil; nextReplay = t+4 }
-        if published[2] == nil {
-            // Wait for the firmware to subscribe to the power ratings.
-            guard fields[2] != nil else { return }
-        }
-        let readingSent = publishTopic(2,[0xA4F6D064:charge,0xAC440AC5:rangeTenths,0xDDAA7A89:distanceMetres,
-                        0xAD4A48AE:chargeMinutes,0x179E08BC:clockValue,0xCF64F87E:2600,0x1B019A97:1300])
+        guard fields[2] != nil, !uses262Layout || fields[1] != nil else { return }
+        let values: [UInt32:Int] = [
+            0xA4F6D064:charge, 0xAC440AC5:rangeTenths, 0xDDAA7A89:distanceMetres,
+            0xAD4A48AE:chargeMinutes, 0x179E08BC:clockValue, 0xCF64F87E:2600,
+            0x1B019A97:1300, 0x72dd56ea:2, 0x42416f9f:1
+        ]
+        // publishTopic encodes only the fields subscribed by this firmware.
+        let readingSent = publishTopic(2, values)
+        let newSOCSent = uses262Layout && publishTopic(1, values)
         // Send SOC and ETA before switching the guest screen. Resend the
         // active state after the AP boot refresh, never on every timer tick.
         if sentChargeFlags != chargeFlags {
             send(3,0x21,Self.le16(chargeFlags))
             sentChargeFlags = chargeFlags
         }
-        if readingSent { return }
-        if publishTopic(1,[0x72dd56ea:2,0x42416f9f:1]) { return }
+        if readingSent || newSOCSent { return }
+        if !uses262Layout && publishTopic(1, values) { return }
         var ride: [UInt32:Int] = [0x17b28d98:modeCode == "P" ? 1:0,0x08890246:modeCode == "R" ? 1:0,
             0x1710f8b1:modeCode == "H" ? 1:0,0xe24a9d84:paired ? 1:0]
         if state.tiresReady {
@@ -609,7 +617,7 @@ private struct Field: Equatable {
     init(_ id: UInt32,_ width: Int) { self.id = id; self.width = width }
 }
 
-// Only the v2.5.17 fixture's verified 11-field virtual subscription can be
+// Only the verified 11-field virtual subscription for this layout can be
 // repurposed for the simulated TPMS and status lamps. No writes to flash.
 private struct TireSetup {
     static let original = [
@@ -621,7 +629,8 @@ private struct TireSetup {
         Field(0x17b28d98,8),Field(0x08890246,8),Field(0x1710f8b1,8),Field(0xe24a9d84,8),
         Field(0x36F7D143,16),Field(0xE52F9BCA,8),Field(0xED2ECC64,8),
         Field(0x18CC0D78,16),Field(0x36FF0B70,16),Field(0xD623336F,8),Field(0x424A48ED,8)]
-    private static let table: UInt32 = 0x34001B84
+    private let header: UInt32
+    private let table: UInt32
     private static let originalWords = original.flatMap { [$0.id,UInt32($0.width)] }
     private static let virtualWords = virtual.flatMap { [$0.id,UInt32($0.width)] }
     private enum Stage { case pending, read, verify, done }
@@ -633,10 +642,15 @@ private struct TireSetup {
     private var second: [UInt32]?
     private var validHeader = false
     var ready: Bool { stage == .done }
-    init(start: Double = .infinity) { self.start = start }
+    init(uses262Layout: Bool = false, start: Double = .infinity) {
+        self.start = start
+        header = uses262Layout ? 0x34044488 : 0x34035D04
+        table = uses262Layout ? 0x34001CD0 : 0x34001B84
+    }
 
     private mutating func read(_ socket: LocalPair,_ now: Double) {
-        socket.write(Array("peek 34035d04 3\npeek 34001b84 16\npeek 34001bc4 6\n".utf8))
+        let request = String(format: "peek %08x 3\npeek %08x 16\npeek %08x 6\n", header, table, table + 64)
+        socket.write(Array(request.utf8))
         validHeader = false
         first = nil
         second = nil
@@ -657,13 +671,14 @@ private struct TireSetup {
             input.removeFirst(end+1)
             guard components.count >= 3, components[0] == "peek" else { continue }
             let words = components.dropFirst(2).compactMap { UInt32($0,radix:16) }
-            switch components[1] {
-            case "34035d04":
+            guard let address = UInt32(components[1], radix: 16) else { continue }
+            switch address {
+            case header:
                 guard words.count == 3, words[0] & 0xffff == 0x6401,
-                      words[1] == Self.table, words[2] & 0xff == 11 else { throw LocalBusError.layout }
+                      words[1] == table, words[2] & 0xff == 11 else { throw LocalBusError.layout }
                 validHeader = true
-            case "34001b84": first = words
-            case "34001bc4": second = words
+            case table: first = words
+            case table + 64: second = words
             default: break
             }
         }
@@ -676,7 +691,7 @@ private struct TireSetup {
         }
         guard stage == .read && original == Self.originalWords else { throw LocalBusError.layout }
         for (i,value) in Self.virtualWords.enumerated() where value != original[i] {
-            let request = String(format:"poke %08x %08x\n",Self.table + UInt32(i*4),value)
+            let request = String(format:"poke %08x %08x\n",table + UInt32(i*4),value)
             socket.write(Array(request.utf8))
         }
         stage = .verify

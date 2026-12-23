@@ -13,6 +13,7 @@ patch('tcg/region.c',[('if (!splitwx) {\n        flags |= MAP_JIT;\n    }','''#i
     }
 #endif''')])
 patch('hw/arm/bes2003_tft.c',[('#include "qemu/osdep.h"','''#include "qemu/osdep.h"
+#include "exec/translation-block.h"
 extern int tft_needs_load(void);
 extern void tft_avc_reset(const uint8_t *, size_t);
 extern void tft_present(const uint32_t*,unsigned,unsigned,unsigned);'''),('    dpy_gfx_update_full(d->con);','    tft_present(out,ow,oh,ostride);\n    dpy_gfx_update_full(d->con);'),
@@ -25,6 +26,13 @@ extern void tft_present(const uint32_t*,unsigned,unsigned,unsigned);'''),('    d
 ('    bootmode = s->aon->v[0x38 >> 2];','''    if (tft_needs_load()) {
         load_flash(&s->flash0, s->flash0_path);
         load_flash(&s->flash1, s->flash1_path);
+        /* load_flash replaces backing RAM directly, bypassing the QEMU
+         * write path. Drop cached code for all aliases before CPUs resume. */
+        MemoryRegion *images[] = { &s->flash0, &s->flash1 };
+        for (unsigned i = 0; i < ARRAY_SIZE(images); ++i) {
+            ram_addr_t start = memory_region_get_ram_addr(images[i]);
+            tb_invalidate_phys_range(NULL, start, start + memory_region_size(images[i]) - 1);
+        }
     }
     tft_avc_reset(flash,16 * MiB);
     bootmode = s->aon->v[0x38 >> 2];''')])
