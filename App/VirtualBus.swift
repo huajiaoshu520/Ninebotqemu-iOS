@@ -8,6 +8,8 @@ final class VirtualBus: @unchecked Sendable {
         var connected = false
         var powered = false
         var error: String?
+        var gearCode = 0
+        var mode = ""
         var speed = 0.0
         var watts = 0
         var trip = 0.0
@@ -47,9 +49,7 @@ final class VirtualBus: @unchecked Sendable {
     private var speedSent: Int?
     private var gearSent: Int?
     private var tempSent: Int?
-    private var gearCode = 0
     private var isKW = false
-    private var modeCode = ""
     private var needsRideReady = false
     private var uses262Layout = false
     // The MIUI display expects a separate virtual READY indication. Keep the
@@ -80,7 +80,7 @@ final class VirtualBus: @unchecked Sendable {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var canReleaseNitro: Bool {
         guard state.powered, state.connected, !chargeOnly, chargeFlags == 0,
-              modeCode.isEmpty, state.nitroLevel > 0, let ride = fields[0] else { return false }
+              state.mode.isEmpty, state.nitroLevel > 0, let ride = fields[0] else { return false }
         return ride.contains(Field(0xdc08e820, 8)) && ride.contains(Field(0x6618c2bc, 1))
     }
     var snapshot: Snapshot {
@@ -140,7 +140,8 @@ final class VirtualBus: @unchecked Sendable {
     func reset(chargeOnly: Bool = false) {
         queue.sync {
             guard !stopped else { return }
-            state = Snapshot()
+            // A power cycle resets the transient mode, not the selected gear.
+            state = Snapshot(gearCode: state.gearCode)
             self.chargeOnly = chargeOnly
             shutdown = false
             sentChargeFlags = 0
@@ -161,7 +162,6 @@ final class VirtualBus: @unchecked Sendable {
             speedSent = nil
             gearSent = nil
             tempSent = nil
-            modeCode = ""
         }
     }
 
@@ -183,13 +183,13 @@ final class VirtualBus: @unchecked Sendable {
         guard let gear = Self.gears[value] else { return }
         change { bus in
             if bus.state.driving { bus.zeroDrive() }
-            bus.gearCode = gear
+            bus.state.gearCode = gear
         }
     }
     func mode(_ value: String) {
         guard ["", "P", "R", "H"].contains(value) else { return }
         change {
-            $0.modeCode = value
+            $0.state.mode = value
             $0.zeroDrive()
             if !value.isEmpty { $0.cancelNitro() }
         }
@@ -203,6 +203,14 @@ final class VirtualBus: @unchecked Sendable {
             bus.speedSent = nil
         }
     }
+    enum PowerPreset: Int, CaseIterable {
+        case regen = -663, coast = 0, accelerate = 2600
+    }
+
+    /// Like the power slider, freeze the current speed and end dynamic drive.
+    /// Gear, P/R/H mode and nitro are independent of simulated motor power.
+    func preset(_ preset: PowerPreset) { watts(preset.rawValue) }
+
     func watts(_ value: Int) {
         change {
             guard $0.chargeFlags == 0 else { return }
@@ -246,7 +254,7 @@ final class VirtualBus: @unchecked Sendable {
             if active && bus.chargeFlags == 0 {
                 bus.zeroDrive()
                 bus.cancelNitro()
-                bus.modeCode = ""
+                bus.state.mode = ""
             }
             bus.charge = min(100, max(0, soc))
             bus.chargeMinutes = active && !full ? min(65534, max(0, minutes)) : 0
@@ -508,9 +516,9 @@ final class VirtualBus: @unchecked Sendable {
             offset += field.width
         }
         guard bytes != published[id] else { return false }
-        if id == 0, gearSent != gearCode {
+        if id == 0, gearSent != state.gearCode {
             send(3,0x1e,[0xff,0x7f])
-            gearSent = gearCode
+            gearSent = state.gearCode
         }
         send(3,0xfe,bytes)
         published[id] = bytes
@@ -545,8 +553,8 @@ final class VirtualBus: @unchecked Sendable {
         }
         if readingSent || newSOCSent { return }
         if !uses262Layout && publishTopic(1, values) { return }
-        var ride: [UInt32:Int] = [0x17b28d98:modeCode == "P" ? 1:0,0x08890246:modeCode == "R" ? 1:0,
-            0x1710f8b1:modeCode == "H" ? 1:0,0xe24a9d84:paired ? 1:0]
+        var ride: [UInt32:Int] = [0x17b28d98:state.mode == "P" ? 1:0,0x08890246:state.mode == "R" ? 1:0,
+            0x1710f8b1:state.mode == "H" ? 1:0,0xe24a9d84:paired ? 1:0]
         if state.tiresReady {
             var tires = ride
             tires[0x36F7D143] = 0
@@ -558,10 +566,10 @@ final class VirtualBus: @unchecked Sendable {
             tires[0x424A48ED] = rear.temp
             publishTopic(3,tires)
         }
-        if needsRideReady { ride[0xB99B3395] = modeCode == "P" ? 0 : 1 }
+        if needsRideReady { ride[0xB99B3395] = state.mode == "P" ? 0 : 1 }
         ride[0x7E765289] = state.watts
         ride[0x7FF07632] = isKW ? 1:0
-        ride[0xCED8CD19] = gearCode
+        ride[0xCED8CD19] = state.gearCode
         ride[0x6fe56c44] = needsSpeed
         ride[0x8ced06ad] = needsSpeed
         ride[0xdc08e820] = state.nitroLevel

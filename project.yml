@@ -36,8 +36,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.huajiaoshu520.NinebotQemuIOS
-        MARKETING_VERSION: '0.3.4'
-        CURRENT_PROJECT_VERSION: '12'
+        MARKETING_VERSION: '0.3.5'
+        CURRENT_PROJECT_VERSION: '13'
         SWIFT_OBJC_BRIDGING_HEADER: Native/Bridge.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         LIBRARY_SEARCH_PATHS:

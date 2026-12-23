@@ -24,8 +24,8 @@ struct TFTLab: App {
     @Published var firmwareProfile = FirmwareImport.Profile.patch17
     private let profileKey = "localFirmwareProfile"
     @Published var error: String?
-    @Published var mode = ""
-    @Published var gear = "E"
+    @Published private(set) var mode = ""
+    @Published private(set) var gear = "E"
     @Published var hold = false
     @Published var isKW = false
     @Published var ble = false
@@ -218,9 +218,6 @@ struct TFTLab: App {
     }
     func choose(_ m:String) {mode=m;bus?.mode(m)}
     func keyPress(_ word:Int) {bus?.button(word,hold:hold)}
-    func preset(_ watts:Int) {
-        choose("");selectGear("F");bus?.speed(25);bus?.watts(watts)
-    }
     func apply() {
         let e=input
         func decimal(_ s:String)->Double?{Double(s.replacingOccurrences(of:",",with:"."))}

@@ -286,11 +286,13 @@ private struct GearBar:View {
             HStack(spacing:7) {
                 ForEach(["","P","R","H"],id:\.self){v in
                     Button(v.isEmpty ? "骑行":v){store.choose(v)}.buttonStyle(Key(accent:store.mode==v,height:39))
+                        .accessibilityValue(store.mode == v ? "已选" : "未选")
                 }
             }
             HStack(spacing:5){
                 ForEach(["E","A","C","D","F","S","X1","X2"],id:\.self){v in
                     Button(v){store.selectGear(v)}.buttonStyle(Key(accent:store.gear==v,height:39))
+                        .accessibilityValue(store.gear == v ? "已选" : "未选")
                 }
             }
         }.panelBox()
@@ -301,8 +303,8 @@ private struct Ride:View {
     @ObservedObject var store:Panel
     @State private var draggingSpeed:Double?
     @State private var draggingWatts:Double?
-    @State private var braking=false
-    @State private var throttle:Double=0
+    private var braking: Bool { store.state.brake }
+    private var throttle: Double { store.state.throttle }
     var body:some View{
         VStack(spacing:10){
             HStack {
@@ -312,8 +314,7 @@ private struct Ride:View {
             }
             Slider(value:Binding(get:{draggingSpeed ?? store.state.speed},set:{v in
                 draggingSpeed=v
-                if !store.mode.isEmpty {store.choose("")}
-                store.bus?.speed(v);throttle=0
+                store.bus?.speed(v)
             }),in:0...99,step:1,onEditingChanged:{active in if !active {store.pulse();draggingSpeed=nil}}).accessibilityLabel("车速")
             HStack{
                 Text("功率").foregroundStyle(quiet)
@@ -322,12 +323,12 @@ private struct Ride:View {
                 Spacer()
                 Text("\(Int(draggingWatts ?? Double(store.state.watts))) W").monospacedDigit().bold()
             }
-            Slider(value:Binding(get:{draggingWatts ?? Double(store.state.watts)},set:{draggingWatts=$0;store.bus?.watts(Int($0));throttle=0}),in:-3000...5000,step:25,onEditingChanged:{active in if !active {store.pulse();draggingWatts=nil}}).accessibilityLabel("功率")
+            Slider(value:Binding(get:{draggingWatts ?? Double(store.state.watts)},set:{draggingWatts=$0;store.bus?.watts(Int($0))}),in:-3000...5000,step:25,onEditingChanged:{active in if !active {store.pulse();draggingWatts=nil}}).accessibilityLabel("功率")
             HStack(spacing:7){
-                Button("回收"){store.preset(-663);throttle=0}
-                Button("滑行"){store.preset(0);throttle=0}
-                Button("加速"){store.preset(2600);throttle=0}
-                Button("停车"){store.bus?.stopDrive();throttle=0}
+                Button("回收"){store.bus?.preset(.regen)}
+                Button("滑行"){store.bus?.preset(.coast)}
+                Button("加速"){store.bus?.preset(.accelerate)}
+                Button("停车"){store.bus?.stopDrive()}
             }.buttonStyle(Key(height:41))
         }.panelBox()
         GearBar(store:store)
@@ -348,17 +349,19 @@ private struct Ride:View {
         }.panelBox()
         VStack(spacing:12) {
             HStack { Text("转把"); Spacer(); Text("\(Int(throttle))%").monospacedDigit() }
-            Slider(value:$throttle,in:0...100,step:1).onChange(of:throttle){_,t in
-                if !store.mode.isEmpty { store.choose("") }
-                if t>0 || store.state.driving {store.bus?.drive(throttle:t,brake:braking)}
-            }
+            // Only a gesture should drive the bus. A preset clearing the throttle
+            // must not trigger another drive command on the next UI refresh.
+            Slider(value:Binding(get:{throttle},set:{t in
+                store.bus?.drive(throttle:t,brake:braking)
+            }),in:0...100,step:1).accessibilityLabel("转把")
             HStack(spacing:6){
-                Button("松开"){throttle=0}.buttonStyle(Key())
+                Button("松开"){
+                    if store.state.driving {store.bus?.drive(throttle:0,brake:braking)}
+                }.buttonStyle(Key())
                 Button(braking ? "解除刹车":"刹车"){
-                    braking.toggle()
-                    store.bus?.drive(throttle:throttle,brake:braking)
+                    store.bus?.drive(throttle:throttle,brake:!braking)
                 }.buttonStyle(Key(accent:braking))
-                Button("停止"){throttle=0;braking=false;store.bus?.stopDrive()}.buttonStyle(Key())
+                Button("停止"){store.bus?.stopDrive()}.buttonStyle(Key())
             }
             HStack {
                 Text(String(format:"模拟里程  %.2f km",store.state.trip)).monospacedDigit()
@@ -366,8 +369,7 @@ private struct Ride:View {
                 Button("清零"){store.bus?.resetTrip()}
             }.font(.subheadline)
         }.panelBox()
-        .onChange(of:store.state.driving){_,driving in if !driving {throttle=0;braking=false}}
-        .onDisappear {if braking {store.bus?.stopDrive();braking=false}}
+        .onDisappear {if store.bus?.snapshot.brake == true {store.bus?.stopDrive()}}
     }
 }
 

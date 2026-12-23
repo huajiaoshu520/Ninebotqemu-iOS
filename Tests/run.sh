@@ -7,3 +7,5 @@ swiftc -target arm64-apple-macos13.0 App/PreviewFont.swift Tests/PreviewFontTest
 Build/font-check
 swiftc -target arm64-apple-macos13.0 -import-objc-header Native/Bridge.h App/Import.swift App/NinebotTEA.swift Tests/ImportTests.swift -lz -o Build/import-check
 Build/import-check "$@"
+swiftc -target arm64-apple-macos13.0 -import-objc-header Native/Bridge.h App/Import.swift App/NinebotTEA.swift App/VirtualBus.swift Tests/RideTests.swift -lz -o Build/ride-check
+Build/ride-check

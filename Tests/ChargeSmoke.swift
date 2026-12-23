@@ -123,11 +123,63 @@ final class ChargeSmoke {
         }.count
     }
 
-    private func checkNitro() throws {
-        // Exclude the changing segments of the two outer rings.
-        func gearPixels() -> [UInt32] {
-            (133..<159).flatMap { y in pixels[(854*y + 365)..<(854*y + 490)] }
+    // Exclude the changing segments of the two outer rings.
+    private func gearPixels() -> [UInt32] {
+        (133..<159).flatMap { y in pixels[(854*y + 365)..<(854*y + 490)] }
+    }
+
+    private func checkPowerPresets() throws {
+        let bus = vm.bus
+        func settle() {
+            // A static dashboard may emit no new frame for identical readings.
+            let start = now
+            repeat {
+                Thread.sleep(forTimeInterval: 0.04)
+                stamp = tft_frame(&pixels, stamp)
+            } while now - start < 0.6
         }
+        for gear in ["D", "E", "A", "C", "F", "S", "X1", "X2"] {
+            let speed: Double = gear == "E" ? 0 : 36
+            bus.gear(gear)
+            bus.speed(speed)
+            bus.watts(1000)
+            // Wait out the firmware's own gear and speed transitions before
+            // using the rendered badge and digits as a comparison baseline.
+            let start = now
+            repeat {
+                settle()
+                let previous = gearPixels()
+                let previousDigits = sample(170..<305)
+                settle()
+                if previous == gearPixels(), previousDigits == sample(170..<305),
+                   stockDigits(speed == 0 ? 1 : 2) { break }
+                guard now - start < 6 else {
+                    try save("unstable-\(gear)")
+                    throw FirmwareImport.Failure("Unstable reference panel for \(gear)")
+                }
+            } while true
+            try save("power-\(gear)-before")
+            let before = bus.snapshot
+            let badge = gearPixels()
+            let digits = sample(170..<305)
+            for preset in VirtualBus.PowerPreset.allCases {
+                bus.preset(preset)
+                settle()
+                let current = bus.snapshot
+                guard current.connected, current.powered, current.error == nil,
+                      current.gearCode == before.gearCode, current.mode == before.mode,
+                      current.speed == speed, current.watts == preset.rawValue,
+                      !current.driving, gearPixels() == badge, sample(170..<305) == digits else {
+                    try save("failed-\(gear)-\(preset)")
+                    throw FirmwareImport.Failure("Gear or speed changed during \(gear) \(preset)")
+                }
+                if gear == "D" { try save("power-D-\(preset)") }
+            }
+            print("PASS power presets, gear \(gear), speed \(speed)")
+        }
+    }
+
+    private func checkNitro() throws {
         let bus = vm.bus
         let idleGear = gearPixels()
         bus.nitro(true)
@@ -183,6 +235,7 @@ final class ChargeSmoke {
         }
         let baseline = sample(170..<305)
         try checkNitro()
+        try checkPowerPresets()
         vm.bus.gear("F")
         vm.bus.speed(36)
         vm.bus.watts(1490)

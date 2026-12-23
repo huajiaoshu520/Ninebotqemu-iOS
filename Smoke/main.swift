@@ -62,13 +62,13 @@ func checkPanel(_ vm: Engine, profile: FirmwareImport.Profile, requireTires: Boo
             }
         }
         if !driving, elapsed > 10, status.powered, status.connected, lit > 1 {
-            vm.bus.gear("F")
-            vm.bus.speed(25)
-            vm.bus.watts(-663)
+            vm.bus.gear("D")
+            vm.bus.speed(36)
+            vm.bus.preset(.regen)
             driving = true
         }
         if elapsed > 14, driving, status.powered, status.connected, status.error == nil,
-           status.speed == 25, status.watts == -663, lit > 2, !requireTires || status.tiresReady {
+           status.gearCode == 7, status.speed == 36, status.watts == -663, lit > 2, !requireTires || status.tiresReady {
             print("PASS TFT \(profile.label) · \(lit) non-black panel updates · virtual controls active")
             return
         }
