@@ -168,10 +168,32 @@ struct Console: View {
             }
         }.padding(4).background(well,in:RoundedRectangle(cornerRadius:13))
     }
+    private var bootControls:some View {
+        HStack(spacing:14) {
+            Toggle(isOn:$store.fastStart) {
+                VStack(alignment:.leading,spacing:3) {
+                    Text("凌波微步").font(.subheadline.bold())
+                    Text(store.fastStart ? "下次开机跳过动画" : "下次开机播放动画")
+                        .font(.caption).foregroundStyle(quiet)
+                }
+            }
+            .accessibilityIdentifier("fastStart262")
+            .disabled(store.loading)
+            Button(store.off ? "上电预览" : "重启预览") { store.reboot() }
+                .buttonStyle(Key(height:40)).frame(width:88)
+                .accessibilityIdentifier("previewBoot262")
+                .disabled(store.plugged || !store.canCharge)
+        }
+        .panelBox()
+        .padding(.bottom,4)
+    }
     private var controls:some View {
         VStack(spacing:12) {
             tabs
             ScrollView(showsIndicators:false) {
+                if tab == 0 && store.firmwareProfile.uses262Layout {
+                    bootControls
+                }
                 VStack(spacing:12) {
                     switch tab{
                     case 0...1 where store.plugged:

@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p Build
+clang -std=c11 -Wall -Wextra -Werror Tests/BootSettingsTests.c -lz -o Build/boot-settings-check
+Build/boot-settings-check
 python3.14 -I Font/make-font.py
 swiftc -target arm64-apple-macos13.0 App/PreviewFont.swift Tests/PreviewFontTests.swift -o Build/font-check
 Build/font-check

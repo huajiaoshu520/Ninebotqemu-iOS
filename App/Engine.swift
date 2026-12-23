@@ -7,6 +7,7 @@ final class Engine: @unchecked Sendable {
     let font: URL
     let log: URL?
     private var thread: Thread?
+    private var bootMode: Int32 = -1
     init(image: URL, font: URL, log: URL?) throws {
         self.image = image
         self.font = font
@@ -14,8 +15,15 @@ final class Engine: @unchecked Sendable {
         bus = try VirtualBus(apLog: log)
     }
 
+    func configureDisplay(_ profile: FirmwareImport.Profile, fastStart: Bool) {
+        bus.configureDisplay(profile)
+        // The 2.5.x family keeps its original power-on behaviour.
+        bootMode = profile.uses262Layout ? (fastStart ? 1 : 0) : -1
+    }
+
     func launch() {
         guard thread == nil else { return }
+        tft_set_boot_mode(bootMode)
         bus.start()
         let thread = Thread { [self] in
             autoreleasepool {
@@ -39,6 +47,8 @@ final class Engine: @unchecked Sendable {
     }
     func restart(reload: Bool, chargeOnly: Bool = false) {
         guard tft_ready() != 0 else { return }
+        // A charge-only boot must not play a ride animation or change the preference.
+        tft_set_boot_mode(chargeOnly && bootMode == 0 ? 1 : bootMode)
         bus.reset(chargeOnly: chargeOnly)
         tft_reset(reload ? 1 : 0)
     }

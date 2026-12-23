@@ -12,9 +12,18 @@ func run() throws {
     let profile = try FirmwareImport.prepare(source: source, output: image)
     let digits = fontSource.deletingLastPathComponent().appendingPathComponent("Digits.ttf")
     let font = try PreviewFont.prepare(ttf: fontSource, digits: digits, directory: folder)
-    let vm = try Engine(image: image, font: font, log: nil)
-    vm.bus.configureDisplay(profile)
+    let bootTest = args.count == 5 && args[4] == "--boot"
+    let log = folder.appendingPathComponent("ap.log")
+    if bootTest && !profile.uses262Layout {
+        throw FirmwareImport.Failure("Boot preference test requires TFT 2.6.2")
+    }
+    let vm = try Engine(image: image, font: font, log: bootTest ? log : nil)
+    vm.configureDisplay(profile, fastStart: true)
     vm.launch()
+    if bootTest {
+        try checkBootModes(vm, profile: profile, log: log)
+        return
+    }
 
     if args.count == 6, args[4] == "--stock" {
         try ChargeSmoke(vm: vm, folder: URL(fileURLWithPath: args[5], isDirectory: true)).runStock()
@@ -32,10 +41,48 @@ func run() throws {
     if swap {
         for next in [URL(fileURLWithPath: args[5]), source] {
             let updated = try FirmwareImport.prepare(source: next, output: image)
-            vm.bus.configureDisplay(updated)
+            vm.configureDisplay(updated, fastStart: true)
             vm.restart(reload: true)
             try checkPanel(vm, profile: updated, requireTires: true)
         }
+    }
+}
+
+/// Require the guest's own movie decoder to complete, not just a changed switch.
+func checkBootModes(_ vm: Engine, profile: FirmwareImport.Profile, log: URL) throws {
+    var offset = 0
+    for (index, pair) in [(true, false), (false, false), (false, true), (false, false), (true, false)].enumerated() {
+        let (fast, parked) = pair
+        if index != 0 {
+            vm.bus.charging(active: parked, soc: 73, minutes: 120, full: false)
+            vm.configureDisplay(profile, fastStart: fast)
+            vm.restart(reload: false, chargeOnly: parked)
+        }
+        let mode = fast || parked ? 1 : 0
+        let deadline = ProcessInfo.processInfo.systemUptime + 35
+        var success = false
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            usleep(200_000)
+            guard let data = try? Data(contentsOf: log) else { continue }
+            let serial = String(decoding: data.dropFirst(offset), as: UTF8.self)
+            // AP notices can interrupt an A7 line mid-word on the shared UART.
+            let text = serial.replacingOccurrences(
+                of: #"\[\s*\d+\.\d+\] \[NOTICE\] \[ap\] [^\n]*\n"#,
+                with: "", options: .regularExpression)
+            let started = text.contains("play_anim_function: play start")
+            let ended = text.contains("play_anim_function: play end:0")
+            guard text.contains("init anim_mode: \(mode)"),
+                  text.contains("power_on_mode_value :\(parked ? 3 : 1)"),
+                  text.contains("boot_anim_status:2"), vm.bus.snapshot.powered else { continue }
+            guard started == (mode == 0), ended == (mode == 0) else {
+                throw FirmwareImport.Failure("Unexpected movie playback at step \(index + 1)")
+            }
+            offset = data.count
+            print("PASS boot \(index + 1) fast=\(fast) parked=\(parked) movie=\(ended)")
+            success = true
+            break
+        }
+        guard success else { throw FirmwareImport.Failure("Boot step \(index + 1) timed out") }
     }
 }
 
@@ -73,7 +120,8 @@ func checkPanel(_ vm: Engine, profile: FirmwareImport.Profile, requireTires: Boo
             return
         }
     }
-    throw FirmwareImport.Failure("No active panel or controller before timeout")
+    let s = vm.bus.snapshot
+    throw FirmwareImport.Failure("Panel timeout: frames=\(lit) powered=\(s.powered) connected=\(s.connected) tires=\(s.tiresReady) gear=\(s.gearCode) speed=\(s.speed) watts=\(s.watts)")
 }
 do {
     try run()

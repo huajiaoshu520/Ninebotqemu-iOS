@@ -23,6 +23,9 @@ struct TFTLab: App {
     var hasFirmware: Bool { engine != nil }
     @Published var firmwareProfile = FirmwareImport.Profile.patch17
     private let profileKey = "localFirmwareProfile"
+    @Published var fastStart = UserDefaults.standard.object(forKey: "fastStart262") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(fastStart, forKey: "fastStart262") }
+    }
     @Published var error: String?
     @Published private(set) var mode = ""
     @Published private(set) var gear = "E"
@@ -133,7 +136,7 @@ struct TFTLab: App {
         let log:URL? = nil
         #endif
         let vm=try Engine(image:image,font:font,log:log)
-        vm.bus.configureDisplay(firmwareProfile)
+        vm.configureDisplay(firmwareProfile, fastStart: fastStart)
         engine=vm
         vm.launch()
     }
@@ -145,7 +148,7 @@ struct TFTLab: App {
             chargeMode = .unplugged
             publishCharge()
         }
-        engine.bus.configureDisplay(firmwareProfile)
+        engine.configureDisplay(firmwareProfile, fastStart: fastStart)
         engine.restart(reload:reload, chargeOnly:chargeMode == .parked)
         revision += 1
         state = engine.bus.snapshot

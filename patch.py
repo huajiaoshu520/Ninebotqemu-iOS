@@ -15,6 +15,7 @@ patch('tcg/region.c',[('if (!splitwx) {\n        flags |= MAP_JIT;\n    }','''#i
 patch('hw/arm/bes2003_tft.c',[('#include "qemu/osdep.h"','''#include "qemu/osdep.h"
 #include "exec/translation-block.h"
 extern int tft_needs_load(void);
+extern void tft_apply_boot_mode(uint8_t *, size_t);
 extern void tft_avc_reset(const uint8_t *, size_t);
 extern void tft_present(const uint32_t*,unsigned,unsigned,unsigned);'''),('    dpy_gfx_update_full(d->con);','    tft_present(out,ow,oh,ostride);\n    dpy_gfx_update_full(d->con);'),
 ('static void lcdc_scanout(BesDisplay *d)', '#include "ios-lcd.inc"\nstatic void lcdc_scanout(BesDisplay *d)'),
@@ -34,6 +35,7 @@ extern void tft_present(const uint32_t*,unsigned,unsigned,unsigned);'''),('    d
             tb_invalidate_phys_range(NULL, start, start + memory_region_size(images[i]) - 1);
         }
     }
+    tft_apply_boot_mode(memory_region_get_ram_ptr(&s->flash1), memory_region_size(&s->flash1));
     tft_avc_reset(flash,16 * MiB);
     bootmode = s->aon->v[0x38 >> 2];''')])
 patch('target/arm/tcg/translate.c', [

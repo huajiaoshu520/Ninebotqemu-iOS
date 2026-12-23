@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
-if (( $# != 1 && $# != 3 )) || [[ ! -f "$1" ]] || { (( $# == 3 )) && [[ ( "$2" != --charge && "$2" != --stock && "$2" != --switch ) || -z "$3" ]]; }; then
-    echo 'Usage: zsh smoke.sh /path/to/your-firmware.bin [--charge|--stock /path/to/screenshots | --switch /path/to/other.bin]' >&2
+if (( $# != 1 && $# != 2 && $# != 3 )) || { (( $# == 2 )) && [[ "$2" != --boot ]]; } || [[ ! -f "$1" ]] || { (( $# == 3 )) && [[ ( "$2" != --charge && "$2" != --stock && "$2" != --switch ) || -z "$3" ]]; }; then
+    echo 'Usage: zsh smoke.sh /path/to/your-firmware.bin [--boot | --charge|--stock /path/to/screenshots | --switch /path/to/other.bin]' >&2
     exit 2
 fi
 if (( $# == 3 )) && [[ "$2" == --switch && ! -f "$3" ]]; then
@@ -10,7 +10,9 @@ if (( $# == 3 )) && [[ "$2" == --switch && ! -f "$3" ]]; then
 fi
 sourceFile="${1:A}"
 previewArgs=()
-if (( $# == 3 )); then
+if (( $# == 2 )); then
+    previewArgs=(--boot)
+elif (( $# == 3 )); then
     previewArgs=("$2" "${3:A}")
 fi
 cd "${0:A:h}"

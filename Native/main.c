@@ -5,6 +5,15 @@
 #include "system/system.h"
 #include "system/runstate.h"
 #include "qemu/atomic.h"
+#include "ios-boot-settings.inc"
+
+static int boot_mode = -1;
+void tft_set_boot_mode(int mode) { qatomic_set(&boot_mode, mode); }
+void tft_apply_boot_mode(uint8_t *flash, size_t length)
+{
+    boot_preferences(flash, length, qatomic_read(&boot_mode));
+}
+
 // A single embedded instance. Firmware replacement happens while the CPUs are stopped at reset.
 int (*qemu_main)(void);
 static int running, pending_load;
