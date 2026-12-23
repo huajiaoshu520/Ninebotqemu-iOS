@@ -207,7 +207,9 @@ struct TFTLab: App {
         if s.powered != state.powered || s.connected != state.connected || s.error != state.error ||
             s.tireError != state.tireError || s.tiresReady != state.tiresReady ||
             s.speed != state.speed || s.watts != state.watts || s.driving != state.driving ||
-            s.brake != state.brake || s.throttle != state.throttle || s.trip != state.trip || s.nitroLevel != state.nitroLevel || s.nitroActive != state.nitroActive {state=s}
+            s.brake != state.brake || s.throttle != state.throttle || s.trip != state.trip ||
+            s.nitroLevel != state.nitroLevel || s.nitroActive != state.nitroActive ||
+            s.canReleaseNitro != state.canReleaseNitro {state=s}
         if advancingCharge { advanceCharge() }
     }
     func selectGear(_ value:String) {

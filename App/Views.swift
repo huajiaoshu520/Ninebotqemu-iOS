@@ -338,14 +338,12 @@ private struct Ride:View {
                 Text("\(store.state.nitroLevel)%").monospacedDigit()
             }
             HStack(spacing:7){
+                let enabled = store.state.nitroActive || store.state.canReleaseNitro
                 Button(store.state.nitroActive ? "停止释放":"释放氮气"){
-                    if !store.state.nitroActive {
-                        store.selectGear("F")
-                        if store.state.speed == 0 {store.bus?.speed(25)}
-                    }
-                    store.bus?.nitro(!store.state.nitroActive,level:store.state.nitroLevel == 0 ? 100:nil)
-                }.buttonStyle(Key(accent:true))
-                Button("补满"){store.bus?.nitro(false,level:100)}.buttonStyle(Key())
+                    store.bus?.nitro(!store.state.nitroActive)
+                }.buttonStyle(Key(accent:enabled)).disabled(!enabled).opacity(enabled ? 1 : 0.5)
+                Button("补满"){store.bus?.refillNitro()}.buttonStyle(Key())
+                    .disabled(store.plugged).opacity(store.plugged ? 0.5 : 1)
             }
         }.panelBox()
         VStack(spacing:12) {

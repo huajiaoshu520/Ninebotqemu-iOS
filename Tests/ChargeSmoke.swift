@@ -123,12 +123,66 @@ final class ChargeSmoke {
         }.count
     }
 
+    private func checkNitro() throws {
+        // Exclude the changing segments of the two outer rings.
+        func gearPixels() -> [UInt32] {
+            (133..<159).flatMap { y in pixels[(854*y + 365)..<(854*y + 490)] }
+        }
+        let bus = vm.bus
+        let idleGear = gearPixels()
+        bus.nitro(true)
+        try capture("nitro-idle") {
+            let s = bus.snapshot
+            return s.nitroActive && s.nitroLevel < 100 && s.speed == 0 &&
+                gearPixels() == idleGear && self.stockDigits(1)
+        }
+        bus.nitro(false)
+        let remaining = bus.snapshot.nitroLevel
+        guard !bus.snapshot.nitroActive, remaining > 0 else {
+            throw FirmwareImport.Failure("Stopping nitro did not preserve the remaining level")
+        }
+        for mode in ["P", "R", "H"] {
+            bus.mode(mode)
+            bus.nitro(true)
+            let s = bus.snapshot
+            guard !s.canReleaseNitro, !s.nitroActive, s.nitroLevel == remaining else {
+                throw FirmwareImport.Failure("Unexpected nitro release in \(mode)")
+            }
+        }
+        bus.mode("")
+        bus.gear("D")
+        bus.speed(36)
+        try capture("nitro-ready") { self.stockDigits(2) && gearPixels() != idleGear }
+        let ridingGear = gearPixels()
+        bus.nitro(true)
+        try capture("nitro-ride") {
+            let s = bus.snapshot
+            return s.nitroActive && s.speed == 36 && s.nitroLevel < remaining &&
+                gearPixels() == ridingGear && self.stockDigits(2)
+        }
+        try capture("nitro-empty") {
+            let s = bus.snapshot
+            return !s.nitroActive && s.nitroLevel == 0 && !s.canReleaseNitro
+        }
+        bus.nitro(true)
+        let empty = bus.snapshot
+        guard !empty.nitroActive, empty.nitroLevel == 0, empty.speed == 36 else {
+            throw FirmwareImport.Failure("An empty tank must not restart or refill on release")
+        }
+        bus.refillNitro()
+        let full = bus.snapshot
+        guard full.nitroLevel == 100, full.canReleaseNitro, !full.nitroActive else {
+            throw FirmwareImport.Failure("Manual refill should leave nitro inactive")
+        }
+    }
+
     func runStock() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try capture("stock-home", boot: true) {
             self.vm.bus.snapshot.tiresReady && self.stockDigits(1)
         }
         let baseline = sample(170..<305)
+        try checkNitro()
         vm.bus.gear("F")
         vm.bus.speed(36)
         vm.bus.watts(1490)

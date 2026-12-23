@@ -16,6 +16,7 @@ final class VirtualBus: @unchecked Sendable {
         var driving = false
         var nitroLevel = 100
         var nitroActive = false
+        var canReleaseNitro = false
         var tiresReady = false
         var tireError: String?
     }
@@ -77,7 +78,18 @@ final class VirtualBus: @unchecked Sendable {
     private var rear: (pressure: Int, temp: Int, bound: Bool) = (130,64,true)
     private static let gears = ["E":0, "A":3, "D":7, "S":8, "C":1, "F":2, "X1":4, "X2":5]
     private var now: Double { ProcessInfo.processInfo.systemUptime }
-    var snapshot: Snapshot { queue.sync { state } }
+    private var canReleaseNitro: Bool {
+        guard state.powered, state.connected, !chargeOnly, chargeFlags == 0,
+              modeCode.isEmpty, state.nitroLevel > 0, let ride = fields[0] else { return false }
+        return ride.contains(Field(0xdc08e820, 8)) && ride.contains(Field(0x6618c2bc, 1))
+    }
+    var snapshot: Snapshot {
+        queue.sync {
+            var result = state
+            result.canReleaseNitro = canReleaseNitro
+            return result
+        }
+    }
 
     init(apLog: URL? = nil) throws {
         uart = try LocalPair()
@@ -214,12 +226,19 @@ final class VirtualBus: @unchecked Sendable {
     }
     func stopDrive() { change { $0.zeroDrive(); $0.cancelNitro() } }
     func resetTrip() { change { $0.state.trip = 0 } }
-    func nitro(_ active: Bool, level: Int? = nil) {
+    func nitro(_ active: Bool) {
         change { bus in
-            guard bus.chargeFlags == 0 else { return }
-            if let level { bus.state.nitroLevel = max(0, min(100, level)) }
-            bus.state.nitroActive = active && bus.state.nitroLevel > 0
-            bus.tank = bus.state.nitroActive ? (bus.now, bus.state.nitroLevel) : nil
+            guard active else { bus.cancelNitro(); return }
+            guard !bus.state.nitroActive, bus.canReleaseNitro else { return }
+            bus.state.nitroActive = true
+            bus.tank = (bus.now, bus.state.nitroLevel)
+        }
+    }
+    func refillNitro() {
+        change { bus in
+            guard bus.chargeFlags == 0, !bus.chargeOnly else { return }
+            bus.cancelNitro()
+            bus.state.nitroLevel = 100
         }
     }
     func charging(active: Bool, soc: Int, minutes: Int, full: Bool) {
@@ -438,6 +457,9 @@ final class VirtualBus: @unchecked Sendable {
         var total = 0
         published[id] = nil
         fields[id] = nil
+        defer {
+            if id == 0 && state.nitroActive && !canReleaseNitro { cancelNitro() }
+        }
         for i in stride(from:2,to:body.count,by:5) {
             let code = UInt32(body[i]) | UInt32(body[i+1])<<8 | UInt32(body[i+2])<<16 | UInt32(body[i+3])<<24
             let width = Int(body[i+4])
